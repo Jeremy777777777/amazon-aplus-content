@@ -9,10 +9,11 @@ function readJSON(p){return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\uFEF
 function xmpSynthetic(){return '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li>contains-synthetic-performer</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end="w"?>';}
 async function render(specPath,qaPath){
  specPath=path.resolve(specPath);const spec=readJSON(specPath);if(spec.template)throw new Error('Fill and verify the mobile template before rendering.');const root=path.resolve(path.dirname(specPath),spec.productRoot||'..');
- if(!within(root,repo))throw new Error('Product root must be inside repository');
+ if(!within(specPath,root))throw new Error('Design must be inside its product root');
  const resolve=rel=>{rel=spec.sourceOverrides?.[rel]||rel;const r=rel.startsWith('@repo/')?repo:root,p=path.resolve(r,rel.replace(/^@repo\//,''));if(!within(p,r))throw new Error('Escaping source path');return p;};
+ const outputPath=rel=>{const p=path.resolve(root,rel);if(path.isAbsolute(rel)||!within(p,root)||p===root)throw new Error('Output must stay inside its product folder');return p;};
  const profile=readJSON(resolve(spec.profile));if(spec.designId!==profile.id)throw new Error('Design/profile mismatch');
- const [W,H]=profile.canvas,output=resolve(spec.outputDir);require('./image-dimensions.cjs').dimensions('mobile',W,H);fs.mkdirSync(output,{recursive:true});
+ const [W,H]=profile.canvas,output=outputPath(spec.outputDir);require('./image-dimensions.cjs').dimensions('mobile',W,H);fs.mkdirSync(output,{recursive:true});
  const fontDir=process.env.APLUS_FONT_DIR||'C:/Windows/Fonts',fonts=[];
  for(const [name,family] of [['arial.ttf','MobileAplus'],['arialbd.ttf','MobileAplus Bold']]){const p=path.join(fontDir,name);if(!GlobalFonts.registerFromPath(p,family))throw new Error('Missing licensed Arial font; set APLUS_FONT_DIR');fonts.push({file:name,sha256:sha(fs.readFileSync(p))});}
  const sources=new Map(),cache=new Map(),records=[];
@@ -26,6 +27,7 @@ async function render(specPath,qaPath){
   const im=await loadImage(await s.png().toBuffer());cache.set(key,im);return im;
  }
  for(const asset of spec.assets){
+  if(typeof asset.filename!=='string'||!/^[-a-zA-Z0-9_.]+\.png$/i.test(asset.filename))throw new Error('Use a PNG base filename: '+asset.id);
   if(!asset.altText||asset.altText.length>100)throw new Error('Alt text must contain 1–100 characters: '+asset.id);
   if(typeof asset.containsSyntheticPerson!=='boolean')throw new Error('Explicit AI-person classification required: '+asset.id);
   if(!asset.layers.some(l=>l.type==='image')||!asset.layers.some(l=>l.type==='text'))throw new Error('Each mobile asset needs actual artwork and text: '+asset.id);
@@ -60,7 +62,7 @@ async function render(specPath,qaPath){
   records.push({id:asset.id,file:path.posix.join(spec.outputDir,asset.filename),sourceDesktop:asset.sourceDesktop,sourceDesktopSha256:sha(desktop),sha256:sha(b),bytes:b.length,width:W,height:H,format:'PNG',colorSpace:'sRGB',density:72,hasAlpha:false,altText:asset.altText,nativeBody:asset.nativeBody,claimEvidence:asset.claimEvidence,containsSyntheticPerson:!!asset.containsSyntheticPerson,xmpSyntheticPerformer:!!meta.xmp?.toString().includes('contains-synthetic-performer'),standaloneBrandMarks:imageLayers.filter(l=>l.role==='standalone-brand').length,textLayers,sourceLayers:imageLayers,status:'EXPORTED_TECHNICAL_CHECKED_VISUAL_REVIEW_SEPARATE'});
  }
  const manifest={schemaVersion:2,designId:spec.designId,productId:spec.productId,marketplace:spec.marketplace,asin:spec.asin,date:spec.date,baselineCommit:spec.baselineCommit,recipe:path.relative(root,specPath).split(path.sep).join('/'),renderer:'scripts/render-mobile-aplus.cjs',profile:spec.profile,target:{observedMobileMinimum:[600,450],export:[W,H],maxBytesExclusive:profile.maxBytesExclusive},typography:profile.typography,fontSources:fonts,assets:records,sources:[...sources.values()],scope:'Independent Mobile design refinement; desktop masters unchanged.',amazonUpload:'NOT_PERFORMED',amazonPublication:'NOT_PERFORMED',style:'User requested mobile-specific refinement of the existing white/blue direction; no claim of separate post-render user approval.',limitations:['Official image rules and final per-module controls govern applicability.','Nine assets do not imply nine modules; choose allowed modules/carousels.','Illustrative scenes are not physical scale calibration or current-unit inspection.','AI-person metadata is embedded for the three generated hand scenes; no Amazon upload receipt claimed.']};
- fs.writeFileSync(resolve(spec.manifest),JSON.stringify(manifest,null,2)+'\n');
+ fs.writeFileSync(outputPath(spec.manifest),JSON.stringify(manifest,null,2)+'\n');
  if(qaPath)for(const width of [360,200]){const tiles=[];for(let i=0;i<records.length;i++)tiles.push({input:await sharp(path.join(output,spec.assets[i].filename)).resize(width).png().toBuffer(),left:(i%3)*width,top:Math.floor(i/3)*width*3/4});await sharp({create:{width:width*3,height:Math.ceil(records.length/3)*width*3/4,channels:3,background:'white'}}).composite(tiles).png().toFile(path.join(qaPath,'contact-'+width+'.png'));}
  return manifest;
 }
